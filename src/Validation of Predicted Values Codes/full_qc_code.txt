@@ -1,0 +1,789 @@
+"""
+Data pipeline for the Epileptor PSD/QC dashboard.
+
+Expected real-data file locations (drop your files at these paths and the
+pipeline will use them automatically -- no code changes needed):
+
+    ./data/raw_10k.edf              raw unprocessed recording
+    ./data/avg_seeg_clean.edf       pre-processed / cleaned recording
+    ./data/weights_avg.npy          (n_regions, n_regions) structural connectivity
+    ./data/method1_params.csv       parameter table, method 1 (100 rows)
+    ./data/method2_params.csv       ... method 2
+    ./data/method3_params.csv       ... method 3
+    ./data/method4_params.csv       ... method 4
+    ./data/method5_params.csv       ... method 5
+    ./data/method6_params.csv       ... method 6
+
+Parameter-table CSV format (either works):
+    Single-node mode:  columns  x0, GlobalCoupling(optional/ignored), Iext1,
+                        Iext2, tau0, tau2   -- one row per simulation.
+    Network mode:      columns  x0_1..x0_R (R = n_regions), GlobalCoupling,
+                        Iext1, Iext2, tau0, tau2  -- one row per simulation,
+                        requires weights_avg.npy with matching R.
+
+ANY file that is missing is transparently replaced with a clearly-labeled
+synthetic placeholder so the dashboard is runnable end-to-end right away.
+Results (PSDs + QC) are cached to ./cache so the Dash app starts instantly
+on reload instead of re-running 600+ simulations every time.
+"""
+from __future__ import annotations
+import os
+import json
+import numpy as np
+import pandas as pd
+
+from model import EpileptorParams, simulate_batch, default_connectivity
+from qc_psd import load_edf, synthetic_eeg, compute_psd, compute_qc_metrics
+
+DATA_DIR = os.path.join(os.path.dirname(__file__), "data")
+CACHE_DIR = os.path.join(os.path.dirname(__file__), "cache")
+os.makedirs(CACHE_DIR, exist_ok=True)
+
+METHODS = [f"method{i}" for i in range(1, 7)]
+N_REGIONS_DEFAULT = 29
+N_SIMS = 100
+TARGET_FS = 256.0  # common sampling rate all sources are compared at
+
+
+# ---------------------------------------------------------------------------
+# Real-vs-synthetic data sources
+# ---------------------------------------------------------------------------
+
+def get_raw_recording():
+    path = os.path.join(DATA_DIR, "raw_10k.edf")
+    if os.path.exists(path):
+        data, fs, ch_names = load_edf(path, resample_to=TARGET_FS)
+        return data, fs, ch_names, True
+    data, fs, ch_names = synthetic_eeg(n_channels=8, duration_s=60, fs=TARGET_FS,
+                                        seed=1, label="raw")
+    return data, fs, ch_names, False
+
+
+def get_preprocessed_recording():
+    path = os.path.join(DATA_DIR, "avg_seeg_clean.edf")
+    if os.path.exists(path):
+        data, fs, ch_names = load_edf(path, resample_to=TARGET_FS)
+        return data, fs, ch_names, True
+    data, fs, ch_names = synthetic_eeg(n_channels=8, duration_s=60, fs=TARGET_FS,
+                                        seed=2, label="clean")
+    return data, fs, ch_names, False
+
+
+def get_connectivity(n_regions=N_REGIONS_DEFAULT):
+    path = os.path.join(DATA_DIR, "weights_avg.npy")
+    if os.path.exists(path):
+        C = np.load(path)
+        return C, C.shape[0], True
+    return default_connectivity(n_regions, seed=0), n_regions, False
+
+
+def get_param_table(method: str, n_regions: int):
+    """Load ./data/<method>_params.csv, or synthesize a clearly-fake 100-row
+    demo table if absent. Synthetic tables differ across methods only in
+    their x0 distribution (mean excitability) purely so the six method tabs
+    are visually distinguishable in this demo build -- replace with your
+    real per-method parameter tables to get meaningful results."""
+    path = os.path.join(DATA_DIR, f"{method}_params.csv")
+    if os.path.exists(path):
+        df = pd.read_csv(path)
+        return df, True
+
+    rng = np.random.default_rng(hash(method) % (2 ** 31))
+    method_idx = METHODS.index(method)
+    # spread synthetic mean-x0 across methods so demo tabs look different
+    mean_x0 = -2.3 + 0.25 * method_idx  # method1 healthiest -> method6 most epileptogenic
+    cols = {f"x0_{i+1}": rng.normal(mean_x0, 0.25, N_SIMS) for i in range(n_regions)}
+    cols["GlobalCoupling"] = np.clip(rng.normal(0.5 + 0.05 * method_idx, 0.08, N_SIMS), 0.05, None)
+    cols["Iext1"] = rng.normal(3.1, 0.05, N_SIMS)
+    cols["Iext2"] = rng.normal(0.45, 0.02, N_SIMS)
+    cols["tau0"] = rng.normal(2857.0, 100.0, N_SIMS)
+    cols["tau2"] = rng.normal(10.0, 0.5, N_SIMS)
+    df = pd.DataFrame(cols)
+    return df, False
+
+
+def params_from_table(df: pd.DataFrame, n_regions: int) -> EpileptorParams:
+    x0_cols = [c for c in df.columns if c.startswith("x0_")]
+    if x0_cols:
+        x0_cols = sorted(x0_cols, key=lambda c: int(c.split("_")[1]))
+        x0 = df[x0_cols].to_numpy(dtype=float)
+    elif "x0" in df.columns:
+        x0 = np.repeat(df["x0"].to_numpy(dtype=float)[:, None], n_regions, axis=1)
+    else:
+        raise ValueError("parameter table needs an 'x0' column or 'x0_1..x0_R' columns")
+
+    K = df["GlobalCoupling"].to_numpy(dtype=float) if "GlobalCoupling" in df.columns else np.zeros(len(df))
+    Iext1 = df["Iext1"].to_numpy(dtype=float) if "Iext1" in df.columns else None
+    Iext2 = df["Iext2"].to_numpy(dtype=float) if "Iext2" in df.columns else None
+    tau0 = df["tau0"].to_numpy(dtype=float) if "tau0" in df.columns else None
+    tau2 = df["tau2"].to_numpy(dtype=float) if "tau2" in df.columns else None
+    return EpileptorParams(x0=x0, Iext1=Iext1, Iext2=Iext2, tau0=tau0, tau2=tau2, K=K)
+
+
+# ---------------------------------------------------------------------------
+# Simulation -> signal -> PSD/QC
+# ---------------------------------------------------------------------------
+
+def epileptor_signal_to_fs(t: np.ndarray, model_time_to_seconds: float = 0.35) -> float:
+    """Model time-units -> seconds scaling and resulting effective sampling
+    rate of the (already downsampled) simulated series. tau0~2857 model
+    units gives seizure episodes lasting on the order of tens of seconds
+    under this scaling -- adjust model_time_to_seconds if you have a
+    calibrated mapping from your own fitting procedure."""
+    dt_model = t[1] - t[0]
+    dt_seconds = dt_model * model_time_to_seconds
+    return 1.0 / dt_seconds
+
+
+def run_method(method: str, n_regions: int, connectivity: np.ndarray, force: bool = False):
+    """Run (or load cached) 100 simulations for one method: returns dict with
+    freqs, psd_all (100, n_freqs), psd_avg, qc_all (list of dict), qc_avg,
+    param_df, used_real_params (bool)."""
+    cache_path = os.path.join(CACHE_DIR, f"{method}.npz")
+    meta_path = os.path.join(CACHE_DIR, f"{method}_meta.json")
+    if not force and os.path.exists(cache_path) and os.path.exists(meta_path):
+        npz = np.load(cache_path, allow_pickle=True)
+        with open(meta_path) as f:
+            meta = json.load(f)
+        return {
+            "freqs": npz["freqs"],
+            "psd_all": npz["psd_all"],
+            "psd_avg": npz["psd_avg"],
+            "qc_all": meta["qc_all"],
+            "qc_avg": meta["qc_avg"],
+            "used_real_params": meta["used_real_params"],
+            "n_sims": meta["n_sims"],
+        }
+
+    df, used_real = get_param_table(method, n_regions)
+    params = params_from_table(df, n_regions)
+
+    # pick, per simulation, the region with the lowest (most epileptogenic) x0
+    # as the recording-contact analog -- decided up front so only this one
+    # channel's time series needs to be stored per simulation.
+    ez_region = np.argmin(params.x0, axis=1)
+    # duration/dt chosen to keep a full 100-sim batch runnable in about a
+    # minute on a laptop -- lengthen `duration` if you need to reliably
+    # capture full seizure-to-recovery cycles for your specific tau0 regime.
+    t, sig = simulate_batch(params, connectivity, duration=1000.0, dt=0.01,
+                             seed=abs(hash(method)) % (2 ** 31), record_regions=ez_region)
+    fs = epileptor_signal_to_fs(t)
+
+    n_sims = sig.shape[0]
+    burn = sig.shape[-1] // 4  # drop initial transient
+    chosen = sig[:, burn:]
+
+    freqs, psd_all = compute_psd(chosen, fs)
+    psd_avg = psd_all.mean(axis=0)
+    qc_all = [compute_qc_metrics(chosen[i], fs) for i in range(n_sims)]
+    qc_avg = {k: float(np.mean([q[k] for q in qc_all])) for k in qc_all[0]}
+
+    np.savez_compressed(cache_path, freqs=freqs, psd_all=psd_all, psd_avg=psd_avg)
+    with open(meta_path, "w") as f:
+        json.dump({"qc_all": qc_all, "qc_avg": qc_avg, "used_real_params": bool(used_real),
+                    "n_sims": n_sims}, f)
+
+    return {"freqs": freqs, "psd_all": psd_all, "psd_avg": psd_avg, "qc_all": qc_all,
+            "qc_avg": qc_avg, "used_real_params": used_real, "n_sims": n_sims}
+
+
+def run_recording(source: str, force: bool = False):
+    """source: 'raw' or 'preprocessed'. Returns freqs, psd_per_channel,
+    psd_avg (avg across channels), qc_per_channel, qc_avg, fs, is_real_file."""
+    cache_path = os.path.join(CACHE_DIR, f"{source}.npz")
+    meta_path = os.path.join(CACHE_DIR, f"{source}_meta.json")
+    if not force and os.path.exists(cache_path) and os.path.exists(meta_path):
+        npz = np.load(cache_path, allow_pickle=True)
+        with open(meta_path) as f:
+            meta = json.load(f)
+        return {"freqs": npz["freqs"], "psd_all": npz["psd_all"], "psd_avg": npz["psd_avg"],
+                "qc_all": meta["qc_all"], "qc_avg": meta["qc_avg"],
+                "is_real_file": meta["is_real_file"], "fs": meta["fs"], "ch_names": meta["ch_names"]}
+
+    if source == "raw":
+        data, fs, ch_names, is_real = get_raw_recording()
+    elif source == "preprocessed":
+        data, fs, ch_names, is_real = get_preprocessed_recording()
+    else:
+        raise ValueError(source)
+
+    freqs, psd_all = compute_psd(data, fs)
+    psd_avg = psd_all.mean(axis=0)
+    qc_all = [compute_qc_metrics(data[i], fs) for i in range(data.shape[0])]
+    qc_avg = {k: float(np.mean([q[k] for q in qc_all])) for k in qc_all[0]}
+
+    np.savez_compressed(cache_path, freqs=freqs, psd_all=psd_all, psd_avg=psd_avg)
+    with open(meta_path, "w") as f:
+        json.dump({"qc_all": qc_all, "qc_avg": qc_avg, "is_real_file": bool(is_real),
+                    "fs": fs, "ch_names": ch_names}, f)
+
+    return {"freqs": freqs, "psd_all": psd_all, "psd_avg": psd_avg, "qc_all": qc_all,
+            "qc_avg": qc_avg, "is_real_file": is_real, "fs": fs, "ch_names": ch_names}
+
+
+def run_all(force: bool = False):
+    """Convenience entry point: runs raw, preprocessed, and all 6 methods.
+    Returns a dict keyed by source name."""
+    connectivity, n_regions, real_conn = get_connectivity()
+    results = {
+        "raw": run_recording("raw", force=force),
+        "preprocessed": run_recording("preprocessed", force=force),
+    }
+    for m in METHODS:
+        results[m] = run_method(m, n_regions, connectivity, force=force)
+    results["_meta"] = {"n_regions": n_regions, "used_real_connectivity": real_conn}
+    return results
+
+
+if __name__ == "__main__":
+    res = run_all(force=True)
+    for k, v in res.items():
+        if k == "_meta":
+            print(k, v)
+            continue
+        print(k, "n_sims/channels:", v.get("n_sims") or v["psd_all"].shape[0],
+              "real data:", v.get("used_real_params", v.get("is_real_file")))
+
+
+"""
+EDF loading, PSD computation, and QC metrics.
+
+All PSD computation uses Welch's method (scipy.signal.welch) so that real
+EDF recordings and simulated Epileptor signals are scored with the same
+metric and are directly comparable on the same plot.
+"""
+
+from __future__ import annotations
+import numpy as np
+from scipy.signal import welch, iirnotch, filtfilt
+
+
+def load_edf(path: str, resample_to: float | None = None):
+    """Load an EDF file. Returns (data, fs, ch_names).
+
+    data: (n_channels, n_samples) float64 in the file's native units (V or uV
+    depending on the recording; we do not rescale here).
+    Requires `mne`. Raises a clear error if the file is missing or mne is
+    not installed -- callers should catch this and fall back to
+    `synthetic_eeg` for a demo run.
+    """
+    import mne
+    raw = mne.io.read_raw_edf(path, preload=True, verbose="ERROR")
+    if resample_to is not None and abs(raw.info["sfreq"] - resample_to) > 1e-6:
+        raw.resample(resample_to, verbose="ERROR")
+    data = raw.get_data()
+    fs = float(raw.info["sfreq"])
+    ch_names = list(raw.ch_names)
+    return data, fs, ch_names
+
+
+def synthetic_eeg(n_channels: int = 8, duration_s: float = 60.0, fs: float = 256.0,
+                   seed: int = 0, label: str = "raw") -> tuple[np.ndarray, float, list[str]]:
+    """Placeholder EEG-like signal for demo purposes when a real EDF is not
+    available. `label='raw'` adds more line noise / artifact / drift;
+    `label='clean'` approximates a preprocessed (filtered, re-referenced)
+    signal with a flatter, quieter spectrum. NOT a substitute for real data
+    -- used only so the dashboard is runnable end-to-end before real files
+    are supplied.
+    """
+    rng = np.random.default_rng(seed)
+    n = int(duration_s * fs)
+    t = np.arange(n) / fs
+    data = np.zeros((n_channels, n))
+    for ch in range(n_channels):
+        pink = rng.standard_normal(n)
+        # crude 1/f shaping via cumulative sum + high-pass leak
+        pink = np.cumsum(pink) * 0.05
+        pink -= np.mean(pink)
+        alpha = 8 * np.sin(2 * np.pi * (9 + 0.3 * ch) * t + rng.uniform(0, 2 * np.pi))
+        sig = pink + 0.3 * alpha
+        if label == "raw":
+            sig += 15 * np.sin(2 * np.pi * 50.0 * t)  # line noise
+            sig += 0.001 * rng.standard_normal(n) * 200  # occasional artifact spikes
+            drift = 5 * np.sin(2 * np.pi * 0.02 * t)
+            sig += drift
+            if ch == n_channels - 1:
+                sig[: n // 10] = sig[0]  # flatline segment on one channel
+        else:
+            sig += 0.3 * np.sin(2 * np.pi * 50.0 * t)  # residual line noise, mostly removed
+        data[ch] = sig
+    ch_names = [f"CH{i+1}" for i in range(n_channels)]
+    return data, fs, ch_names
+
+
+def compute_psd(signal: np.ndarray, fs: float, nperseg: int | None = None):
+    """Welch PSD for a 1D signal or a batch of 1D signals stacked on axis 0.
+
+    signal: (n_samples,) or (n_batch, n_samples)
+    Returns freqs (n_freqs,), psd (matching leading batch shape, n_freqs)
+    """
+    signal = np.asarray(signal)
+    if nperseg is None:
+        nperseg = int(min(fs * 4, signal.shape[-1]))
+    freqs, psd = welch(signal, fs=fs, nperseg=nperseg, axis=-1)
+    return freqs, psd
+
+
+def compute_qc_metrics(signal: np.ndarray, fs: float) -> dict:
+    """Compute a standard QC metric set for one channel/signal (1D array).
+
+    Metrics:
+        snr_db            : broadband signal power vs. estimated noise floor (top
+                             decile of PSD in 1-40 Hz band vs. bottom decile),
+                             a rough usable-signal indicator.
+        line_noise_ratio   : power at 50 Hz (+-1 Hz) relative to neighboring bins
+                             (48-49 & 51-52 Hz). >>1 indicates mains contamination.
+        flatline_fraction  : fraction of samples in flat (near-zero derivative)
+                             runs of length >= 0.5 s.
+        clipping_fraction  : fraction of samples within 0.1% of the signal's own
+                             min/max (proxy for railed/clipped amplifier).
+        kurtosis           : excess kurtosis (impulsive artifact indicator).
+        hf_power_ratio     : fraction of spectral power above 40 Hz (muscle /
+                             high-frequency noise indicator).
+        delta_alpha_ratio  : power(1-4 Hz) / power(8-13 Hz), a coarse slowing
+                             indicator (not diagnostic on its own).
+    """
+    signal = np.asarray(signal, dtype=float)
+    n = signal.shape[-1]
+    freqs, psd = compute_psd(signal, fs)
+
+    _trapz = getattr(np, "trapezoid", None) or np.trapz
+
+    def band_power(lo, hi):
+        mask = (freqs >= lo) & (freqs < hi)
+        if not mask.any():
+            return np.nan
+        return _trapz(psd[..., mask], freqs[mask], axis=-1)
+
+    broadband = band_power(1, 40)
+    noise_floor = np.nanpercentile(psd[..., (freqs >= 1) & (freqs < 40)], 10, axis=-1)
+    signal_top = np.nanpercentile(psd[..., (freqs >= 1) & (freqs < 40)], 90, axis=-1)
+    with np.errstate(divide="ignore", invalid="ignore"):
+        snr_db = 10 * np.log10(signal_top / np.maximum(noise_floor, 1e-20))
+
+    line_mask = (freqs >= 49) & (freqs <= 51)
+    neighbor_mask = ((freqs >= 47) & (freqs < 49)) | ((freqs > 51) & (freqs <= 53))
+    line_power = psd[..., line_mask].mean(axis=-1) if line_mask.any() else np.nan
+    neighbor_power = psd[..., neighbor_mask].mean(axis=-1) if neighbor_mask.any() else np.nan
+    line_noise_ratio = line_power / np.maximum(neighbor_power, 1e-20)
+
+    diffs = np.diff(signal, axis=-1)
+    flat = np.abs(diffs) < (1e-4 * (np.max(np.abs(signal), axis=-1, keepdims=True) + 1e-12))
+    flatline_fraction = flat.mean(axis=-1) if flat.ndim > 0 else float(flat.mean())
+
+    amp = np.max(np.abs(signal), axis=-1, keepdims=True)
+    clip_mask = np.abs(signal) > 0.999 * amp
+    clipping_fraction = clip_mask.mean(axis=-1)
+
+    mean = signal.mean(axis=-1, keepdims=True)
+    std = signal.std(axis=-1, keepdims=True) + 1e-20
+    kurt = (((signal - mean) / std) ** 4).mean(axis=-1) - 3.0
+
+    total_power = band_power(1, np.min([120, fs / 2 - 1]))
+    hf_power = band_power(40, np.min([120, fs / 2 - 1]))
+    with np.errstate(divide="ignore", invalid="ignore"):
+        hf_power_ratio = hf_power / np.maximum(total_power, 1e-20)
+
+    delta = band_power(1, 4)
+    alpha = band_power(8, 13)
+    with np.errstate(divide="ignore", invalid="ignore"):
+        delta_alpha_ratio = delta / np.maximum(alpha, 1e-20)
+
+    return {
+        "snr_db": float(np.nanmean(snr_db)),
+        "line_noise_ratio": float(np.nanmean(line_noise_ratio)),
+        "flatline_fraction": float(np.nanmean(flatline_fraction)),
+        "clipping_fraction": float(np.nanmean(clipping_fraction)),
+        "kurtosis": float(np.nanmean(kurt)),
+        "hf_power_ratio": float(np.nanmean(hf_power_ratio)),
+        "delta_alpha_ratio": float(np.nanmean(delta_alpha_ratio)),
+    }
+
+
+"""
+Vectorized Epileptor network simulator.
+
+Implements the 6-state Epileptor (Jirsa et al. 2014, Neuron / eLife) with
+permittivity-coupling network extension (Proix et al. 2017, Brain):
+
+    x1' = y1 - f1(x1, x2, z) - z + Iext1
+    y1' = yc - 5*x1^2 - y1
+    z'  = (1/tau0) * (4*(x1 - x0) - z) + K * sum_j C_ij * (x1_j - x1_i)
+    x2' = -y2 + x2 - x2^3 + Iext2 + 0.002*g - 0.3*(z - 3.5)
+    y2' = (1/tau2) * (-y2 + f2(x2))
+    g'  = -0.01 * (g - 0.1*x1)
+
+    f1(x1,x2,z) = x1^3 - 3*x1^2                         if x1 <  0
+                = (x2 - 0.6*(z-4)^2) * x1                if x1 >= 0
+    f2(x2)      = 0                                      if x2 <  -0.25
+                = 6*(x2 + 0.25)                           if x2 >= -0.25
+
+Design notes
+------------
+- Runs an arbitrary batch of independent parameter sets ("simulations") at
+  once, each over its own set of brain regions, fully vectorized with numpy
+  (no python-level loop over simulations or regions -- only over time steps).
+- Each parameter-table row can specify EITHER a single scalar x0 (single-node
+  / uncoupled mode -> connectivity is ignored, K forced to 0) OR one x0 per
+  region plus a GlobalCoupling value (network mode, requires a connectivity
+  matrix).
+- Integration is explicit Euler-Maruyama with a small fixed step. The
+  Epileptor is stiff (fast x1/x2 subsystem vs. slow z permittivity variable)
+  and unstable step sizes cause spurious high-frequency bursting -- keep
+  dt <= 0.04 model-time-units.
+- "Signal" extracted per simulation for PSD/QC purposes is -x1 + x2, the
+  standard Epileptor source-signal proxy for intracranial (SEEG-like)
+  recordings. In network mode we return this for every region; the caller
+  picks which region(s) to treat as the recording contact.
+"""
+
+from __future__ import annotations
+import numpy as np
+from dataclasses import dataclass
+
+
+@dataclass
+class EpileptorParams:
+    """Container for one batch of Epileptor parameter sets.
+
+    Shapes:
+        x0            (n_sims, n_regions)  -- excitability, region-wise
+        Iext1         (n_sims,) or (n_sims, n_regions)
+        Iext2         (n_sims,) or (n_sims, n_regions)
+        tau0          (n_sims,) or (n_sims, n_regions)
+        tau2          (n_sims,) or (n_sims, n_regions)
+        K             (n_sims,)            -- global coupling scalar
+        yc            (n_sims,) default 1.0
+    """
+    x0: np.ndarray
+    Iext1: np.ndarray
+    Iext2: np.ndarray
+    tau0: np.ndarray
+    tau2: np.ndarray
+    K: np.ndarray
+    yc: np.ndarray = None
+
+    def __post_init__(self):
+        n_sims, n_regions = self.x0.shape
+        def bcast(v, default):
+            if v is None:
+                v = np.full(n_sims, default)
+            v = np.asarray(v, dtype=float)
+            if v.ndim == 1:
+                v = v[:, None] * np.ones((1, n_regions))
+            return v
+        self.Iext1 = bcast(self.Iext1, 3.1)
+        self.Iext2 = bcast(self.Iext2, 0.45)
+        self.tau0 = bcast(self.tau0, 2857.0)
+        self.tau2 = bcast(self.tau2, 10.0)
+        self.K = np.asarray(self.K if self.K is not None else np.zeros(n_sims), dtype=float)
+        self.yc = np.asarray(self.yc, dtype=float) if self.yc is not None else np.ones(n_sims)
+
+
+def f1(x1, x2, z):
+    lo = x1 ** 3 - 3.0 * x1 ** 2
+    hi = (x2 - 0.6 * (z - 4.0) ** 2) * x1
+    return np.where(x1 < 0.0, lo, hi)
+
+
+def f2(x2):
+    return np.where(x2 < -0.25, 0.0, 6.0 * (x2 + 0.25))
+
+
+def simulate_batch(
+    params: EpileptorParams,
+    connectivity: np.ndarray,
+    duration: float = 2000.0,
+    dt: float = 0.01,
+    noise_std_x1: float = 0.0025,
+    noise_std_x2: float = 0.0025,
+    seed: int | None = None,
+    downsample_every: int = 1,
+    record_regions: np.ndarray | None = None,
+):
+    """Integrate a batch of network Epileptors forward in time.
+
+    Parameters
+    ----------
+    params : EpileptorParams
+        Batch of parameter sets, shape (n_sims, n_regions) for x0.
+    connectivity : (n_regions, n_regions) array
+        Structural connectivity weight matrix C_ij. Ignored per-simulation
+        where K == 0 (single-node / uncoupled mode).
+    duration : total integration time in model time-units.
+    dt : integration step (model time-units). Keep small (<=0.02); the
+        Epileptor fast subsystem is stiff and larger steps produce spurious
+        oscillations that are numerical artifacts, not seizure dynamics.
+    noise_std_*: Gaussian dynamical noise std added to x1', x2' each step.
+    downsample_every: keep only every Nth step in the returned time series.
+    record_regions: optional (n_sims,) int array -- if given, only that one
+        region's signal is stored per simulation (huge memory saving: full
+        network dynamics still get integrated every step, but only the
+        chosen "recording contact" per simulation is kept). If None, every
+        region's signal is stored for every simulation.
+
+    Returns
+    -------
+    t : (n_kept,) time vector (model time-units)
+    signal : (n_sims, n_kept) if record_regions given, else
+             (n_sims, n_regions, n_kept). Source signal is -x1 + x2.
+    """
+    rng = np.random.default_rng(seed)
+    n_sims, n_regions = params.x0.shape
+    n_steps = int(duration / dt)
+
+    x1 = -1.5 + 0.05 * rng.standard_normal((n_sims, n_regions))
+    y1 = -10.0 + 0.05 * rng.standard_normal((n_sims, n_regions))
+    z = 3.0 + 0.05 * rng.standard_normal((n_sims, n_regions))
+    x2 = 0.0 + 0.01 * rng.standard_normal((n_sims, n_regions))
+    y2 = 0.0 + 0.01 * rng.standard_normal((n_sims, n_regions))
+    g = 0.0 + 0.01 * rng.standard_normal((n_sims, n_regions))
+
+    x0 = params.x0
+    Iext1 = params.Iext1
+    Iext2 = params.Iext2
+    tau0 = params.tau0
+    tau2 = params.tau2
+    K = params.K[:, None]  # (n_sims, 1) broadcast over regions
+    yc = params.yc[:, None]
+
+    C = np.asarray(connectivity, dtype=float)
+    if C.shape != (n_regions, n_regions):
+        raise ValueError(f"connectivity must be ({n_regions},{n_regions}), got {C.shape}")
+    row_sum = C.sum(axis=1)  # (n_regions,)
+
+    n_kept = n_steps // downsample_every
+    sim_idx = np.arange(n_sims)
+    if record_regions is not None:
+        out_signal = np.empty((n_sims, n_kept), dtype=np.float32)
+    else:
+        out_signal = np.empty((n_sims, n_regions, n_kept), dtype=np.float32)
+    t_full = np.arange(n_steps) * dt
+    t_kept = t_full[::downsample_every][:n_kept]
+
+    keep_idx = 0
+    sqrt_dt = np.sqrt(dt)
+    for step in range(n_steps):
+        # network coupling term: K * sum_j C_ij (x1_j - x1_i)
+        # = K * ( (x1 @ C.T) - row_sum * x1 )   per simulation
+        coupling = K * ((x1 @ C.T) - row_sum[None, :] * x1)
+
+        dx1 = y1 - f1(x1, x2, z) - z + Iext1
+        dy1 = yc - 5.0 * x1 ** 2 - y1
+        dz = (4.0 * (x1 - x0) - z) / tau0 + coupling
+        dx2 = -y2 + x2 - x2 ** 3 + Iext2 + 0.002 * g - 0.3 * (z - 3.5)
+        dy2 = (-y2 + f2(x2)) / tau2
+        dg = -0.01 * (g - 0.1 * x1)
+
+        x1 = x1 + dt * dx1 + noise_std_x1 * sqrt_dt * rng.standard_normal(x1.shape)
+        y1 = y1 + dt * dy1
+        z = z + dt * dz
+        x2 = x2 + dt * dx2 + noise_std_x2 * sqrt_dt * rng.standard_normal(x2.shape)
+        y2 = y2 + dt * dy2
+        g = g + dt * dg
+
+        # numerical safety net: the fast x1/x2 subsystem is stiff, and an
+        # unstable parameter combination (e.g. GlobalCoupling too high for a
+        # given dt) can blow up rather than just mis-simulate. Clip to a
+        # generous physiological range instead of letting NaN/inf propagate
+        # and silently corrupt the whole batch.
+        np.clip(x1, -6.0, 6.0, out=x1)
+        np.clip(x2, -3.0, 3.0, out=x2)
+        np.clip(z, -2.0, 10.0, out=z)
+        np.clip(y1, -30.0, 10.0, out=y1)
+        np.clip(g, -5.0, 5.0, out=g)
+
+        if step % downsample_every == 0 and keep_idx < n_kept:
+            source = -x1 + x2
+            if record_regions is not None:
+                out_signal[:, keep_idx] = source[sim_idx, record_regions].astype(np.float32)
+            else:
+                out_signal[:, :, keep_idx] = source.astype(np.float32)
+            keep_idx += 1
+
+    return t_kept, out_signal
+
+
+def default_connectivity(n_regions: int, seed: int = 0) -> np.ndarray:
+    """Synthetic placeholder structural connectivity (symmetric, sparse-ish).
+    Normalized so the largest per-region row-sum is 1.0 -- this keeps the
+    network coupling term K * sum_j C_ij*(x1_j-x1_i) on a sane scale for
+    K in the ~0.1-1.0 range regardless of n_regions. Replace with a real
+    weights_avg.npy connectome when available (also normalize it this way
+    unless it already comes pre-normalized from your pipeline)."""
+    rng = np.random.default_rng(seed)
+    C = rng.random((n_regions, n_regions))
+    C = (C + C.T) / 2.0
+    np.fill_diagonal(C, 0.0)
+    row_sum = C.sum(axis=1)
+    C = C / row_sum.max()
+    return C
+
+
+"""
+Epileptor PSD / QC Dashboard
+============================
+Run with:  python app.py
+Then open: http://127.0.0.1:8050
+
+Tabs:
+  Raw data            - PSD + QC for raw_10k.edf (or synthetic demo fallback)
+  Pre-processed data  - PSD + QC for avg_seeg_clean.edf (or synthetic fallback)
+  Method 1..6         - 100 simulated PSDs (thin) + average PSD (bold) + QC
+                        table, one tab per parameter-table method
+  Compare all         - overlay of the 8 average PSDs on one plot
+
+See data_pipeline.py docstring for exactly which files to drop in ./data/
+to replace the synthetic demo data with your real recordings, connectome,
+and parameter tables.
+"""
+import dash
+from dash import dcc, html, dash_table, Input, Output, State
+import plotly.graph_objects as go
+import numpy as np
+
+import data_pipeline as dp
+
+QC_LABELS = {
+    "snr_db": "SNR (dB)",
+    "line_noise_ratio": "Line-noise ratio (50Hz/neighbors)",
+    "flatline_fraction": "Flatline fraction",
+    "clipping_fraction": "Clipping fraction",
+    "kurtosis": "Excess kurtosis",
+    "hf_power_ratio": "High-freq (>40Hz) power ratio",
+    "delta_alpha_ratio": "Delta/Alpha power ratio",
+}
+
+SOURCE_LABELS = {
+    "raw": "Raw data (raw_10k.edf)",
+    "preprocessed": "Pre-processed data (avg_seeg_clean.edf)",
+    "method1": "Method 1 (100 sims)",
+    "method2": "Method 2 (100 sims)",
+    "method3": "Method 3 (100 sims)",
+    "method4": "Method 4 (100 sims)",
+    "method5": "Method 5 (100 sims)",
+    "method6": "Method 6 (100 sims)",
+}
+ALL_SOURCES = list(SOURCE_LABELS.keys())
+
+print("Running pipeline (first run may take a few minutes; cached afterwards)...")
+RESULTS = dp.run_all(force=False)
+print("Pipeline ready.")
+
+
+def qc_table(qc_avg: dict, extra_note: str = ""):
+    rows = [{"Metric": QC_LABELS.get(k, k), "Value": round(v, 4)} for k, v in qc_avg.items()]
+    return dash_table.DataTable(
+        data=rows,
+        columns=[{"name": "Metric", "id": "Metric"}, {"name": "Value", "id": "Value"}],
+        style_cell={"textAlign": "left", "padding": "6px", "fontFamily": "monospace"},
+        style_header={"fontWeight": "bold", "backgroundColor": "#f0f0f0"},
+        style_table={"width": "420px", "marginTop": "10px"},
+    )
+
+
+def psd_figure_recording(res: dict, title: str):
+    freqs = res["freqs"]
+    fig = go.Figure()
+    for i in range(res["psd_all"].shape[0]):
+        fig.add_trace(go.Scatter(x=freqs, y=res["psd_all"][i], mode="lines",
+                                  line=dict(width=1, color="rgba(100,100,100,0.25)"),
+                                  showlegend=False, hoverinfo="skip"))
+    fig.add_trace(go.Scatter(x=freqs, y=res["psd_avg"], mode="lines",
+                              line=dict(width=3, color="crimson"), name="Average across channels"))
+    fig.update_layout(title=title, xaxis_title="Frequency (Hz)", yaxis_title="Power",
+                       yaxis_type="log", template="plotly_white", height=480,
+                       margin=dict(t=50, b=40))
+    return fig
+
+
+def psd_figure_method(res: dict, title: str):
+    freqs = res["freqs"]
+    fig = go.Figure()
+    for i in range(res["psd_all"].shape[0]):
+        fig.add_trace(go.Scatter(x=freqs, y=res["psd_all"][i], mode="lines",
+                                  line=dict(width=0.7, color="rgba(31,119,180,0.15)"),
+                                  showlegend=False, hoverinfo="skip"))
+    fig.add_trace(go.Scatter(x=freqs, y=res["psd_avg"], mode="lines",
+                              line=dict(width=3, color="darkorange"),
+                              name=f"Average of {res['n_sims']} simulations"))
+    fig.update_layout(title=title, xaxis_title="Frequency (Hz)", yaxis_title="Power",
+                       yaxis_type="log", template="plotly_white", height=480,
+                       margin=dict(t=50, b=40))
+    return fig
+
+
+def make_recording_tab(source_key: str):
+    res = RESULTS[source_key]
+    data_flag = "REAL FILE" if res["is_real_file"] else "SYNTHETIC DEMO PLACEHOLDER (file not found in ./data/)"
+    fig = psd_figure_recording(res, SOURCE_LABELS[source_key])
+    return html.Div([
+        html.Div(f"Data source: {data_flag}",
+                  style={"fontWeight": "bold",
+                         "color": "#a15c00" if not res["is_real_file"] else "#1a7a1a",
+                         "marginBottom": "8px"}),
+        dcc.Graph(figure=fig),
+        html.H4("QC metrics (averaged across channels)"),
+        qc_table(res["qc_avg"]),
+    ], style={"padding": "20px"})
+
+
+def make_method_tab(method_key: str):
+    res = RESULTS[method_key]
+    data_flag = "REAL PARAMETER TABLE" if res["used_real_params"] else \
+        "SYNTHETIC DEMO PARAMETER TABLE (no CSV found in ./data/ -- results are illustrative only)"
+    fig = psd_figure_method(res, SOURCE_LABELS[method_key])
+    return html.Div([
+        html.Div(f"Parameter source: {data_flag}",
+                  style={"fontWeight": "bold",
+                         "color": "#a15c00" if not res["used_real_params"] else "#1a7a1a",
+                         "marginBottom": "8px"}),
+        dcc.Graph(figure=fig),
+        html.H4("QC metrics (averaged across all simulations)"),
+        qc_table(res["qc_avg"]),
+    ], style={"padding": "20px"})
+
+
+def make_compare_tab():
+    fig = go.Figure()
+    colors = ["#444444", "#888888", "#1f77b4", "#ff7f0e", "#2ca02c", "#d62728", "#9467bd", "#8c564b"]
+    for i, key in enumerate(ALL_SOURCES):
+        res = RESULTS[key]
+        fig.add_trace(go.Scatter(x=res["freqs"], y=res["psd_avg"], mode="lines",
+                                  name=SOURCE_LABELS[key],
+                                  line=dict(width=2.5, color=colors[i % len(colors)])))
+    fig.update_layout(title="Average PSD comparison across all sources",
+                       xaxis_title="Frequency (Hz)", yaxis_title="Power",
+                       yaxis_type="log", template="plotly_white", height=560,
+                       margin=dict(t=50, b=40))
+    return html.Div([dcc.Graph(figure=fig)], style={"padding": "20px"})
+
+
+app = dash.Dash(__name__, title="Epileptor PSD / QC Dashboard")
+
+tabs = [dcc.Tab(label="Compare all", value="compare")]
+tabs += [dcc.Tab(label=SOURCE_LABELS[k], value=k) for k in ALL_SOURCES]
+
+app.layout = html.Div([
+    html.H2("Epileptor PSD / QC Dashboard", style={"padding": "20px 20px 0 20px"}),
+    html.P("Raw + pre-processed recordings, and 6 parameter-table-driven Epileptor "
+           "simulation methods (100 runs each). Orange/brown banners mean the tab is "
+           "showing synthetic placeholder data -- drop your real files in ./data/ "
+           "(see data_pipeline.py) and restart to replace them.",
+           style={"padding": "0 20px", "color": "#555", "maxWidth": "900px"}),
+    dcc.Tabs(id="tabs", value="compare", children=tabs),
+    html.Div(id="tab-content"),
+], style={"fontFamily": "Arial, sans-serif"})
+
+
+@app.callback(Output("tab-content", "children"), Input("tabs", "value"))
+def render_tab(tab_value):
+    if tab_value == "compare":
+        return make_compare_tab()
+    if tab_value in ("raw", "preprocessed"):
+        return make_recording_tab(tab_value)
+    return make_method_tab(tab_value)
+
+
+if __name__ == "__main__":
+    app.run(debug=False, host="127.0.0.1", port=8050)

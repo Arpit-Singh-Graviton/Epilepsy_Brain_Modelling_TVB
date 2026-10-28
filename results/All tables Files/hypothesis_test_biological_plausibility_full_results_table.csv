@@ -1,0 +1,7 @@
+Method,tau0 (median),tau0 % dev from literature,lext1 (median),lext1 % dev from literature,lext2 (median),lext2 % dev from literature,tau2 (median),tau2 % dev from literature,Mean % deviation (canonical params),Regions with x0 > critical (-2.05),Total excitability margin above threshold,Regions within 0.15 of threshold (below)
+Method 1,2857.1376,0,2.9979,3.29,0.4485,0.34,9.9749,0.25,0.97,0,0,0
+Method 2,2856.3843,0.02,3.0672,1.06,0.439,2.45,10.0002,0,0.88,0,0,0
+Method 3,2856.9377,0,3.2455,4.69,0.493,9.56,12.8441,28.44,10.67,12,0.2439,17
+Method 4,2879.8668,0.8,3.1352,1.13,0.2261,49.75,13.1519,31.52,20.8,29,6.6023,0
+Method 5,2711.4602,5.09,3.0937,0.2,0.4256,5.41,8.9303,10.7,5.35,0,0,0
+Method 6,2856.9395,0,3.1035,0.11,0.2821,37.31,9.9013,0.99,9.6,0,0,0

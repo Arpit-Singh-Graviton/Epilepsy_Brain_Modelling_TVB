@@ -1,0 +1,5 @@
+Dataset,Channels,Duration (s),Sfreq (Hz),Mean of means (uV),Mean Std (uV),Median Std (uV),Max PtP (uV),Mean Kurtosis,Has NaN,Outlier channels (|z|>3.5 on std)
+"Day-1 clip (as recorded, representative window)",106,10000.0,512.0,-3.4323,87.0224,68.6945,17422.00,16.75,false,"LH1, LH2, LHP2, LHP8, RA9"
+"raw_10k (raw, unprocessed)",106,10001.0,512.0,-3.4326,87.0172,68.6901,17422.06,16.76,false,"LH1, LH2, LHP2, LHP8, RA9"
+"raw_10k (preprocessed, not averaged)",106,10001.0,512.0,-0.0012,83.8680,66.7751,19733.71,18.28,false,"LH2, LHP2, LHP8, RA9"
+avg_clean_seeg (reference),29,10001.0,512.0,0.0327,71.1506,64.0555,4562.26,20.87,false,rTCI

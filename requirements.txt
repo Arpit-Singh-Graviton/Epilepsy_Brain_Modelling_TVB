@@ -1,0 +1,15 @@
+# Core packages needed to run the six optimization methods (src/)
+# Versions taken from the environment the code was run in.
+
+numpy==2.5.2
+scipy==1.18.1
+pandas==3.0.5
+tqdm==4.70.0
+mne==1.12.1
+torch==2.13.0
+
+# Method 5 only (GNN + Neural ODE, adjoint solver)
+torchdiffeq==0.2.5
+
+# Method 6 only (optional; the script falls back to scipy's differential_evolution without it)
+cma==4.4.4

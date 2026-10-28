@@ -1,0 +1,34 @@
+Section,Metric,Value
+QC averaged per-channel (time-domain),SNR (dB),15.93617
+QC averaged per-channel (time-domain),Line Noise Ratio (50 Hz),0.98442
+QC averaged per-channel (time-domain),Flatline Fraction,0.00916
+QC averaged per-channel (time-domain),Clipping Fraction,0
+QC averaged per-channel (time-domain),Excess Kurtosis,20.98277
+QC averaged per-channel (time-domain),High-Frequency Power Ratio (>40 Hz),0.06446
+QC averaged per-channel (time-domain),Delta / Alpha Ratio,7.9876
+QC averaged per-channel (time-domain),Peak Frequency (Hz),1.79
+QC averaged per-channel (time-domain),Delta Power (1-4 Hz),0
+QC averaged per-channel (time-domain),Theta Power (4-8 Hz),0
+QC averaged per-channel (time-domain),Alpha Power (8-13 Hz),0
+QC averaged per-channel (time-domain),Beta Power (13-30 Hz),0
+QC averaged per-channel (time-domain),Gamma Power (30-80 Hz),0
+QC averaged per-channel (time-domain),Relative Delta Power,0.49621
+QC averaged per-channel (time-domain),Relative Theta Power,0.19602
+QC averaged per-channel (time-domain),Relative Alpha Power,0.11686
+QC averaged per-channel (time-domain),Relative Beta Power,0.06743
+QC averaged per-channel (time-domain),Relative Gamma Power,0.07062
+QC averaged per-channel (time-domain),Spectral Entropy,0.6081
+QC on channel-averaged PSD curve,Peak Frequency (Hz),1
+QC on channel-averaged PSD curve,High-Frequency Power Ratio (>40 Hz),0.0638
+QC on channel-averaged PSD curve,Delta / Alpha Ratio,3.89989
+QC on channel-averaged PSD curve,Delta Power (1-4 Hz),0.31514
+QC on channel-averaged PSD curve,Theta Power (4-8 Hz),0.12992
+QC on channel-averaged PSD curve,Alpha Power (8-13 Hz),0.08081
+QC on channel-averaged PSD curve,Beta Power (13-30 Hz),0.04579
+QC on channel-averaged PSD curve,Gamma Power (30-80 Hz),0.04572
+QC on channel-averaged PSD curve,Relative Delta Power,0.48327
+QC on channel-averaged PSD curve,Relative Theta Power,0.19924
+QC on channel-averaged PSD curve,Relative Alpha Power,0.12392
+QC on channel-averaged PSD curve,Relative Beta Power,0.07021
+QC on channel-averaged PSD curve,Relative Gamma Power,0.07012
+QC on channel-averaged PSD curve,Spectral Entropy,0.62371

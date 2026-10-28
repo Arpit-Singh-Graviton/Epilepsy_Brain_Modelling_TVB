@@ -1,0 +1,55 @@
+Section,Metric,Value
+QC averaged across all simulations (time-domain),SNR (dB),15.24394
+QC averaged across all simulations (time-domain),Line Noise Ratio (50 Hz),1.00105
+QC averaged across all simulations (time-domain),Flatline Fraction,0.21397
+QC averaged across all simulations (time-domain),Clipping Fraction,0.00989
+QC averaged across all simulations (time-domain),Excess Kurtosis,0.36032
+QC averaged across all simulations (time-domain),High-Frequency Power Ratio (>40 Hz),0.04859
+QC averaged across all simulations (time-domain),Delta / Alpha Ratio,18364.2361
+QC averaged across all simulations (time-domain),Peak Frequency (Hz),1.05
+QC averaged across all simulations (time-domain),Delta Power (1-4 Hz),0.00264
+QC averaged across all simulations (time-domain),Theta Power (4-8 Hz),0.00002
+QC averaged across all simulations (time-domain),Alpha Power (8-13 Hz),0
+QC averaged across all simulations (time-domain),Beta Power (13-30 Hz),0
+QC averaged across all simulations (time-domain),Gamma Power (30-80 Hz),0
+QC averaged across all simulations (time-domain),Relative Delta Power,0.66056
+QC averaged across all simulations (time-domain),Relative Theta Power,0.11644
+QC averaged across all simulations (time-domain),Relative Alpha Power,0.05961
+QC averaged across all simulations (time-domain),Relative Beta Power,0.07516
+QC averaged across all simulations (time-domain),Relative Gamma Power,0.05198
+QC averaged across all simulations (time-domain),Spectral Entropy,0.49123
+QC on average PSD curve,Peak Frequency (Hz),1
+QC on average PSD curve,High-Frequency Power Ratio (>40 Hz),0.0787
+QC on average PSD curve,Delta / Alpha Ratio,4.67066
+QC on average PSD curve,Delta Power (1-4 Hz),0.22029
+QC on average PSD curve,Theta Power (4-8 Hz),0.09204
+QC on average PSD curve,Alpha Power (8-13 Hz),0.04716
+QC on average PSD curve,Beta Power (13-30 Hz),0.05952
+QC on average PSD curve,Gamma Power (30-80 Hz),0.04116
+QC on average PSD curve,Relative Delta Power,0.45065
+QC on average PSD curve,Relative Theta Power,0.18829
+QC on average PSD curve,Relative Alpha Power,0.09649
+QC on average PSD curve,Relative Beta Power,0.12176
+QC on average PSD curve,Relative Gamma Power,0.08419
+QC on average PSD curve,Spectral Entropy,0.55714
+QC on average PSD curve,PSD Pearson Correlation,0.94701
+QC on best-matching simulation's PSD,Peak Frequency (Hz),1
+QC on best-matching simulation's PSD,High-Frequency Power Ratio (>40 Hz),0.08195
+QC on best-matching simulation's PSD,Delta / Alpha Ratio,4.36735
+QC on best-matching simulation's PSD,Delta Power (1-4 Hz),0.28445
+QC on best-matching simulation's PSD,Theta Power (4-8 Hz),0.12814
+QC on best-matching simulation's PSD,Alpha Power (8-13 Hz),0.06513
+QC on best-matching simulation's PSD,Beta Power (13-30 Hz),0.08093
+QC on best-matching simulation's PSD,Gamma Power (30-80 Hz),0.05795
+QC on best-matching simulation's PSD,Relative Delta Power,0.43343
+QC on best-matching simulation's PSD,Relative Theta Power,0.19525
+QC on best-matching simulation's PSD,Relative Alpha Power,0.09924
+QC on best-matching simulation's PSD,Relative Beta Power,0.12332
+QC on best-matching simulation's PSD,Relative Gamma Power,0.08831
+QC on best-matching simulation's PSD,Spectral Entropy,0.64188
+QC on best-matching simulation's PSD,PSD Pearson Correlation,0.95596
+Validation vs real preprocessed recording,Best-matching simulation index,81
+Validation vs real preprocessed recording,Best MSE,1.4926e-04
+Validation vs real preprocessed recording,Best Pearson r,0.9558
+Validation vs real preprocessed recording,Mean MSE (all sims),3.9258e-03
+Validation vs real preprocessed recording,Mean Pearson r (all sims),0.8334
