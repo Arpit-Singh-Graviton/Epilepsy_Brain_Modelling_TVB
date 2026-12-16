@@ -1,0 +1,2 @@
+subject/
+git rm -r --cached subject/
